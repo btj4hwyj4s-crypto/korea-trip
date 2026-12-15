@@ -1,4 +1,4 @@
-import { firebaseConfig } from "./firebase-config.js?v=41";
+import { firebaseConfig } from "./firebase-config.js?v=44";
 
 export const isCloud = !!(firebaseConfig && firebaseConfig.apiKey);
 

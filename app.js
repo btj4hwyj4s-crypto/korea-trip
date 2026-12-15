@@ -1,4 +1,4 @@
-import { createStore, isCloud, DEFAULT_SETTINGS } from "./store.js?v=41";
+import { createStore, isCloud, DEFAULT_SETTINGS } from "./store.js?v=44";
 
 const TYPES = {
   spot: { label: "景點", icon: "" },
@@ -53,27 +53,45 @@ function dayLabel(i) {
   return `D${i} · ${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+// 每筆支出:除了付款人以外的分攤者,各自欠付款人一份。paid 記錄「已經還給付款人」的人。
+const partsOf = (e) => (e.participants?.length ? e.participants : members().map((_, i) => i));
+const debtsOf = (e) => partsOf(e).filter((p) => p !== e.payer).map((m) => ({ m, amt: twdOf(e) / partsOf(e).length }));
+const paidOf = (e) => (e.settled ? new Set(debtsOf(e).map((d) => d.m)) : new Set(e.paid || []));
+const isDone = (e) => { const p = paidOf(e); return debtsOf(e).every((d) => p.has(d.m)); };
+
+// 兩兩對帳:每一對成員之間的未結金額(互相抵銷後),每一行都能對應回明細
 function settlement() {
-  const net = members().map(() => 0);
-  for (const e of state.data.expenses.filter((x) => !x.settled)) {
-    const ps = e.participants?.length ? e.participants : members().map((_, i) => i);
-    net[e.payer] += twdOf(e);
-    ps.forEach((p) => (net[p] -= twdOf(e) / ps.length));
+  const pairs = {};
+  for (const e of state.data.expenses) {
+    const paid = paidOf(e);
+    for (const d of debtsOf(e)) {
+      const a = d.m, b = e.payer, lo = Math.min(a, b), hi = Math.max(a, b), sg = a === lo ? 1 : -1;
+      const r = (pairs[lo + "-" + hi] ||= { lo, hi, open: 0, done: 0, openN: 0, doneN: 0 });
+      if (paid.has(a)) { r.done += sg * d.amt; r.doneN++; } else { r.open += sg * d.amt; r.openN++; }
+    }
   }
-  const cr = [], db = [];
-  net.forEach((v, i) => (v > 1 ? cr.push({ i, v }) : v < -1 ? db.push({ i, v: -v }) : 0));
-  cr.sort((a, b) => b.v - a.v);
-  db.sort((a, b) => b.v - a.v);
-  const out = [];
-  while (cr.length && db.length) {
-    const t = Math.min(cr[0].v, db[0].v);
-    out.push({ from: db[0].i, to: cr[0].i, amt: t });
-    cr[0].v -= t;
-    db[0].v -= t;
-    if (cr[0].v < 1) cr.shift();
-    if (db[0].v < 1) db.shift();
+  const open = [], done = [];
+  for (const r of Object.values(pairs)) {
+    if (r.openN) open.push({ from: r.open >= 0 ? r.lo : r.hi, to: r.open >= 0 ? r.hi : r.lo, amt: Math.abs(r.open), lo: r.lo, hi: r.hi });
+    else if (Math.abs(r.done) >= 1) done.push({ from: r.done >= 0 ? r.lo : r.hi, to: r.done >= 0 ? r.hi : r.lo, amt: Math.abs(r.done), lo: r.lo, hi: r.hi });
   }
-  return { net, transfers: out };
+  open.sort((x, y) => y.amt - x.amt);
+  done.sort((x, y) => y.amt - x.amt);
+  return { open, done };
+}
+
+// 改變一批支出裡某些人的已付狀態;回傳復原用的函式
+function setPaid(changes) {
+  const prev = [];
+  for (const [id, who, v] of changes) {
+    const e = byId("expenses", id);
+    if (!e) continue;
+    prev.push([id, { paid: e.paid || [], settled: !!e.settled }]);
+    const s = paidOf(e);
+    who.forEach((m) => (v ? s.add(m) : s.delete(m)));
+    store.update("expenses", id, { paid: [...s], settled: debtsOf(e).every((d) => s.has(d.m)) });
+  }
+  return () => prev.forEach(([id, p]) => store.update("expenses", id, p));
 }
 
 // ---------- 提示 ----------
@@ -95,6 +113,7 @@ function warn(sel, msg) {
 
 // ---------- 畫面 ----------
 function render() {
+  if (state.dragging) { state.pendingRender = true; return; }
   const app = $("#app");
   if (!state.room) return (app.innerHTML = gateRoom());
   if (state.me === null || state.me >= members().length) return (app.innerHTML = gateMe());
@@ -201,39 +220,43 @@ const folderRange = (f) => (f.start && f.end ? `${f.start} – ${f.end}` : f.sta
 function folderCard(f) {
   const items = state.data.places.filter((p) => p.folder === f.id).sort((a, b) => (a.fo || 0) - (b.fo || 0));
   const closed = state.closed.has(f.id);
-  const inner = (p) => `<div class="fin"><div><b>${esc(p.name)}</b><div class="meta">${(TYPES[p.type] || TYPES.spot).label}${p.sub ? " · " + esc(p.sub) : ""}</div></div>
-      <div class="row" style="margin-top:8px"><a class="btn sm pri" href="${esc(naverUrl(p))}" target="_blank" rel="noopener" style="text-decoration:none">前往 Naver Map</a>
+  const inner = (p) => `<div class="fin sortable" data-sid="${p.id}"><div class="row" style="align-items:flex-start;gap:10px"><button class="grip" data-grip aria-label="拖曳調整順序" title="拖曳調整順序"><i></i></button><div style="flex:1;min-width:0"><b>${esc(p.name)}</b><div class="meta">${(TYPES[p.type] || TYPES.spot).label}${p.sub ? " · " + esc(p.sub) : ""}</div></div></div>
+      <div class="row" style="margin-top:8px;margin-left:34px"><a class="btn sm pri" href="${esc(naverUrl(p))}" target="_blank" rel="noopener" style="text-decoration:none">前往 Naver Map</a>
       <button class="btn sm push" data-a="unfolder" data-id="${p.id}">移除</button></div></div>`;
-  return `<div class="card folder">
-    <div class="row between"><div><span class="tag">資料夾</span><h3 style="margin-top:6px">${esc(f.title)}</h3></div>
+  return `<div class="card folder sortable" data-sid="${f.id}">
+    <div class="row between"><div class="row" style="gap:10px;min-width:0"><button class="grip" data-grip aria-label="拖曳調整順序" title="拖曳調整順序"><i></i></button><div><span class="tag">資料夾</span><h3 style="margin-top:6px">${esc(f.title)}</h3></div></div>
       <button class="btn sm" data-a="toggleFolder" data-id="${f.id}">${closed ? "展開" : "收合"}</button></div>
-    <div class="meta">${folderRange(f)} · ${items.length} 個地點</div>
-    ${closed ? "" : items.length ? items.map(inner).join("") : `<div class="meta" style="margin:10px 0 0">還沒有地點,按下方「加入地點」</div>`}
-    <div class="foot"><button class="btn sm" data-a="pickPlaces" data-folder="${f.id}">加入地點</button><button class="btn sm push" data-a="editFolder" data-id="${f.id}">編輯</button></div></div>`;
+    <div class="meta" style="margin-left:34px">${folderRange(f)} · ${items.length} 個地點</div>
+    <div class="fbody">
+    ${closed ? "" : items.length ? `<div class="slist" data-sort="folder" data-fid="${f.id}">${items.map(inner).join("")}</div>` : `<div class="meta" style="margin:10px 0 0">還沒有地點,按下方「加入地點」</div>`}
+    <div class="foot"><button class="btn sm" data-a="pickPlaces" data-folder="${f.id}">加入地點</button><button class="btn sm push" data-a="editFolder" data-id="${f.id}">編輯</button></div></div></div>`;
 }
+
+// 行程順序:有手動排序(ord)的依 ord;還沒排過的(新加入)排在最後,依時間
+const dayEntries = (d) => {
+  const folders = (state.data.settings.folders || []).filter((f) => f.day === d).map((f) => ({ kind: "folder", id: f.id, o: f.ord, key: f.start || "99", html: folderCard(f) }));
+  const loose = state.data.places.filter((p) => p.day == d && !p.folder).map((p) => ({ kind: "place", id: p.id, o: p.ord, key: p.time || "99", html: looseCard(p) }));
+  return [...folders, ...loose].sort((a, b) => (a.o ?? Infinity) - (b.o ?? Infinity) || a.key.localeCompare(b.key));
+};
 
 function viewPlan() {
   const { days } = state.data.settings;
   if (state.day > days) state.day = 1;
   const d = state.day;
-  const folders = (state.data.settings.folders || []).filter((f) => f.day === d);
-  const loose = state.data.places.filter((p) => p.day == d && !p.folder);
-  const entries = [
-    ...folders.map((f) => ({ key: f.start || "99", html: folderCard(f) })),
-    ...loose.map((p) => ({ key: p.time || "99", html: looseCard(p) })),
-  ].sort((a, b) => a.key.localeCompare(b.key));
+  const entries = dayEntries(d);
   const tabs = Array.from({ length: days }, (_, i) => `<button class="chip ${d === i + 1 ? "on" : ""}" data-a="day" data-v="${i + 1}">${dayLabel(i + 1)}</button>`).join("");
   return `<div class="chips">${tabs}</div>
     <div class="row between" style="margin-bottom:10px"><span class="meta">${entries.length} 個行程</span>
       <div class="row"><button class="btn sm" data-a="newFolder">新增資料夾</button><button class="btn sm pri" data-a="pickPlaces">從清單加入</button></div></div>
-    ${entries.length ? entries.map((e) => e.html).join("") : (state.data.places.length ? `<div class="empty"><p><b>這天還沒有行程</b></p><p class="meta">從清單挑地點加進來,或建一個資料夾放同一區的店,例如「逛聖水洞」。</p><button class="btn pri" data-a="pickPlaces">從清單加入</button></div>` : `<div class="empty"><p><b>還沒有可以排的地點</b></p><p class="meta">先到清單新增想去的地方。</p><button class="btn pri" data-a="tab" data-v="list">前往清單</button></div>`)}`;
+    ${entries.length > 1 ? `<div class="meta" style="margin:-2px 2px 12px">按住卡片左邊的點點,上下拖曳調整順序</div>` : ""}
+    ${entries.length ? `<div class="slist" data-sort="day">${entries.map((e) => e.html).join("")}</div>` : (state.data.places.length ? `<div class="empty"><p><b>這天還沒有行程</b></p><p class="meta">從清單挑地點加進來,或建一個資料夾放同一區的店,例如「逛聖水洞」。</p><button class="btn pri" data-a="pickPlaces">從清單加入</button></div>` : `<div class="empty"><p><b>還沒有可以排的地點</b></p><p class="meta">先到清單新增想去的地方。</p><button class="btn pri" data-a="tab" data-v="list">前往清單</button></div>`)}`;
 }
 
 function looseCard(p) {
-  return `<div class="card">
-      <div class="row between"><h3>${esc(p.name)}</h3><input class="time" type="time" value="${p.time || ""}" data-a="time" data-id="${p.id}"></div>
-      <div class="meta">${(TYPES[p.type] || TYPES.spot).label}${p.sub ? " · " + esc(p.sub) : ""}</div>
-      <div class="row" style="margin-top:10px">
+  return `<div class="card sortable" data-sid="${p.id}">
+      <div class="row between"><div class="row" style="gap:10px;min-width:0"><button class="grip" data-grip aria-label="拖曳調整順序" title="拖曳調整順序"><i></i></button><h3>${esc(p.name)}</h3></div><input class="time" type="time" value="${p.time || ""}" data-a="time" data-id="${p.id}" aria-label="時間(選填)"></div>
+      <div class="meta" style="margin-left:34px">${(TYPES[p.type] || TYPES.spot).label}${p.sub ? " · " + esc(p.sub) : ""}</div>
+      <div class="row" style="margin-top:10px;margin-left:34px">
         <a class="btn sm pri" href="${esc(naverUrl(p))}" target="_blank" rel="noopener" style="text-decoration:none">前往 Naver Map</a>
         <button class="btn sm push" data-a="unplan" data-id="${p.id}">移出</button></div></div>`;
 }
@@ -251,14 +274,17 @@ function folderForm(f = {}) {
 const shortDate = (d) => (d ? d.slice(5).replace("-", "/") : "");
 function expenseCard(e) {
   const r = state.data.settings.rate;
-  const n = e.participants?.length || members().length;
+  const n = partsOf(e).length;
   const who = n === members().length ? "全員分攤" : `${n} 人分攤`;
   const isTwd = e.currency === "TWD";
   const main = isTwd ? twdFmt(e.amount) : krwFmt(e.amount);
   const alt = isTwd ? `≈ ${krwFmt(e.krw)}` : `≈ ${twdFmt(e.krw * r)}`;
   const per = isTwd ? twdFmt(e.amount / n) : krwFmt(e.amount / n);
-  return `<div class="sw"><div class="card ${e.settled ? "done" : ""}">
-    <div class="row"><span class="tag">${esc(e.category || "其他")}</span><span class="meta" style="margin:0">${shortDate(e.date)}</span>${e.settled ? `<span class="meta" style="margin:0 0 0 auto">已結清</span>` : ""}</div>
+  const ds = debtsOf(e), paid = paidOf(e), got = ds.filter((d) => paid.has(d.m)).length;
+  const done = isDone(e);
+  const status = !ds.length ? "" : done ? "已結清" : got ? `已結 ${got}/${ds.length} 人` : "";
+  return `<div class="sw"><div class="card ${done ? "done" : ""}">
+    <div class="row"><span class="tag">${esc(e.category || "其他")}</span><span class="meta" style="margin:0">${shortDate(e.date)}</span>${status ? `<span class="meta" style="margin:0 0 0 auto">${status}</span>` : ""}</div>
     <div class="exmain">
       <h3>${esc(e.title)}</h3>
       <div class="amt"><b>${main}</b><span class="meta">${alt}</span></div>
@@ -266,24 +292,41 @@ function expenseCard(e) {
     <div class="exdetail">
       <span>${esc(nameOf(e.payer))} 付</span><span>${who}・每人 ${per}</span>
     </div>
-    <div class="foot"><button class="btn sm" data-a="toggleSettled" data-id="${e.id}">${e.settled ? "取消結清" : "標為已結清"}</button><button class="btn sm push" data-a="editExpense" data-id="${e.id}">編輯</button></div></div></div>`;
+    ${ds.length ? `<div class="paywho"><span class="meta">還給 ${esc(nameOf(e.payer))}(點名字標記)</span><div class="pchips">${ds.map((d) => `<button class="pchip ${paid.has(d.m) ? "on" : ""}" data-a="paidOne" data-id="${e.id}" data-who="${d.m}" aria-pressed="${paid.has(d.m)}">${esc(nameOf(d.m))}</button>`).join("")}</div></div>` : ""}
+    <div class="foot">${ds.length ? `<button class="btn sm" data-a="toggleSettled" data-id="${e.id}">${done ? "全部取消" : "全部結清"}</button>` : ""}<button class="btn sm push" data-a="editExpense" data-id="${e.id}">編輯</button></div></div></div>`;
+}
+
+function settleRow(t, checked) {
+  const r = state.data.settings.rate;
+  return `<label class="srow ${checked ? "done" : ""}"><input type="checkbox" class="sck" data-a="settlePair" data-lo="${t.lo}" data-hi="${t.hi}" ${checked ? "checked" : ""}>
+    <span class="who">付給 ${esc(nameOf(t.to))}</span>
+    <b>${t.amt < 1 ? "互相抵銷" : `${twdFmt(t.amt)} <span class="meta">(${krwFmt(t.amt / r)})</span>`}</b></label>`;
+}
+// 依「付款的人」分組,每組一個小標題,方便掃描自己要付給誰
+function settleGroups(list, checked) {
+  const g = new Map();
+  list.forEach((t) => g.set(t.from, [...(g.get(t.from) || []), t]));
+  return [...g].sort((x, y) => y[1].reduce((s, t) => s + t.amt, 0) - x[1].reduce((s, t) => s + t.amt, 0))
+    .map(([from, ts]) => `<div class="sgrp"><div class="sname">${esc(nameOf(from))}${from === state.me ? '<span class="meta"> · 我</span>' : ""}</div>${ts.map((t) => settleRow(t, checked)).join("")}</div>`).join("");
 }
 
 function viewMoney() {
   const all = [...state.data.expenses].sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.createdAt - a.createdAt);
-  const open = all.filter((e) => !e.settled);
-  const total = open.reduce((s, e) => s + twdOf(e), 0);
-  const settledSum = all.filter((e) => e.settled).reduce((s, e) => s + twdOf(e), 0);
-  const { transfers } = settlement();
+  let openSum = 0, doneSum = 0;
+  for (const e of all) { const p = paidOf(e); debtsOf(e).forEach((d) => (p.has(d.m) ? (doneSum += d.amt) : (openSum += d.amt))); }
+  const { open, done } = settlement();
   const r = state.data.settings.rate;
   const dates = [...new Set(all.map((e) => e.date).filter(Boolean))];
   if (state.exDate && !dates.includes(state.exDate)) state.exDate = "";
-  const ex = all.filter((e) => (!state.exDate || e.date === state.exDate) && (state.exStatus === "all" || (state.exStatus === "open") === !e.settled));
+  const ex = all.filter((e) => (!state.exDate || e.date === state.exDate) && (state.exStatus === "all" || (state.exStatus === "open") === !isDone(e)));
   const sub = ex.reduce((s, e) => s + twdOf(e), 0);
   const chip = (cls, a, v, l) => `<button class="chip ${cls}" data-a="${a}" data-v="${v}">${l}</button>`;
-  return `<div class="blob o wide"><span class="lbl">未結清</span><span class="num">${twdFmt(total)}</span><span class="sub">約 ${krwFmt(total / r)} · 匯率 1 韓元 = NT$${r}${settledSum ? ` · 已結清 ${twdFmt(settledSum)}` : ""}</span></div>
+  return `<div class="blob o wide"><span class="lbl">未結清</span><span class="num">${twdFmt(openSum)}</span><span class="sub">約 ${krwFmt(openSum / r)} · 匯率 1 韓元 = NT$${r}${doneSum >= 1 ? ` · 已結清 ${twdFmt(doneSum)}` : ""}</span></div>
     <h2>誰該付給誰</h2>
-    <div class="card">${transfers.length ? transfers.map((t) => `<div class="settle"><span>${esc(nameOf(t.from))} 付給 ${esc(nameOf(t.to))}</span><b>${twdFmt(t.amt)} <span class="meta">(${krwFmt(t.amt / r)})</span></b></div>`).join("") : `<div class="meta">${all.length ? "目前沒有未結清的款項" : "還沒有支出"}</div>`}</div>
+    <div class="card">
+      ${open.length ? `<div class="meta" style="margin:0 0 4px">對方付完之後,勾選那一行就會標記完成</div>${settleGroups(open, false)}` : `<div class="meta">${all.length ? "目前沒有未結清的款項" : "還沒有支出"}</div>`}
+      ${done.length ? `<div class="meta sdone-h">已結清</div>${settleGroups(done, true)}` : ""}
+    </div>
     <h2>明細</h2>
     ${all.length ? `<div class="chips">${chip(!state.exDate ? "on" : "", "exDate", "", "全部日期")}${dates.map((d) => chip(state.exDate === d ? "on" : "", "exDate", d, shortDate(d))).join("")}</div>
     <div class="chips sub">${[["all", "全部"], ["open", "未結清"], ["done", "已結清"]].map(([k, l]) => chip(state.exStatus === k ? "on" : "", "exStatus", k, l)).join("")}</div>
@@ -600,9 +643,28 @@ const actions = {
   exDate(el) { state.exDate = el.dataset.v; render(); },
   exStatus(el) { state.exStatus = el.dataset.v; render(); },
   toggleSettled(el) {
-    const e = byId("expenses", el.dataset.id), v = !e.settled;
-    store.update("expenses", e.id, { settled: v });
-    toast(v ? `「${e.title}」已標為結清` : `「${e.title}」已取消結清`, () => store.update("expenses", e.id, { settled: !v }));
+    const e = byId("expenses", el.dataset.id), v = !isDone(e);
+    const undo = setPaid([[e.id, debtsOf(e).map((d) => d.m), v]]);
+    toast(v ? `「${e.title}」已全部結清` : `「${e.title}」已取消結清`, undo);
+  },
+  paidOne(el) {
+    const e = byId("expenses", el.dataset.id), m = Number(el.dataset.who), v = !paidOf(e).has(m);
+    const undo = setPaid([[e.id, [m], v]]);
+    toast(v ? `${nameOf(m)} 已還給 ${nameOf(e.payer)}` : `已取消 ${nameOf(m)} 的結清`, undo);
+  },
+  settlePair(el) {
+    const lo = Number(el.dataset.lo), hi = Number(el.dataset.hi), v = el.checked;
+    const changes = [];
+    for (const e of state.data.expenses) {
+      const p = paidOf(e), who = [];
+      for (const d of debtsOf(e)) {
+        const other = d.m === lo ? hi : d.m === hi ? lo : -1;
+        if (other === e.payer && p.has(d.m) !== v) who.push(d.m);
+      }
+      if (who.length) changes.push([e.id, who, v]);
+    }
+    const undo = setPaid(changes);
+    toast(v ? `已標記結清(${nameOf(lo)} ↔ ${nameOf(hi)})` : `已取消結清(${nameOf(lo)} ↔ ${nameOf(hi)})`, undo);
   },
   async delPlace(el) {
     const { id: _i, ...snap } = byId("places", el.dataset.id);
@@ -631,6 +693,11 @@ const actions = {
     // 編輯時若金額與幣別沒變,沿用當初匯率換算的韓元,避免舊帳被改動
     const krw = old && old.amount === amount && old.currency === currency ? old.krw : Math.round(toKrw(amount, currency));
     const obj = { ...(id ? {} : { by: state.me }), title, amount, currency, krw, date: $("#eDate").value, category: $("#eCat").value, payer: Number($("#ePayer").value), participants };
+    if (old) {
+      const keep = new Set([...paidOf(old)].filter((m) => participants.includes(m) && m !== obj.payer));
+      obj.paid = [...keep];
+      obj.settled = participants.filter((m) => m !== obj.payer).every((m) => keep.has(m));
+    }
     id ? await store.update("expenses", id, obj) : await store.add("expenses", obj);
     closeModal();
     if (id) toast("已儲存"); else cheer();
@@ -736,6 +803,100 @@ document.addEventListener("input", (e) => {
   if (e.target.id === "q") { state.q = e.target.value; $("#plist").innerHTML = listBody(); }
 });
 
+// ---------- 拖曳排序 ----------
+// 把目前畫面上的順序存起來(行程頂層存 ord,資料夾內存 fo);回傳復原函式
+async function saveOrder(box) {
+  const ids = [...box.children].filter((c) => c.dataset.sid).map((c) => c.dataset.sid);
+  const folders = state.data.settings.folders || [];
+  if (box.dataset.sort === "folder") {
+    const prev = ids.map((id) => [id, byId("places", id)?.fo || 0]);
+    await Promise.all(ids.map((id, i) => store.update("places", id, { fo: i + 1 })));
+    return () => prev.forEach(([id, fo]) => store.update("places", id, { fo }));
+  }
+  const prevF = folders;
+  const prevP = ids.filter((id) => byId("places", id)).map((id) => [id, byId("places", id).ord ?? null]);
+  const nf = folders.map((f) => (ids.includes(f.id) ? { ...f, ord: ids.indexOf(f.id) + 1 } : f));
+  if (folders.some((f) => ids.includes(f.id))) await store.setSettings({ folders: nf });
+  await Promise.all(ids.filter((id) => byId("places", id)).map((id) => store.update("places", id, { ord: ids.indexOf(id) + 1 })));
+  return () => { store.setSettings({ folders: prevF }); prevP.forEach(([id, ord]) => store.update("places", id, { ord })); };
+}
+async function commitOrder(box, before) {
+  const after = [...box.children].map((c) => c.dataset.sid).join();
+  if (after === before) return;
+  const undo = await saveOrder(box);
+  toast("已調整順序", undo);
+}
+
+document.addEventListener("pointerdown", (e) => {
+  const grip = e.target.closest("[data-grip]");
+  if (!grip || state.dragging || (e.pointerType === "mouse" && e.button !== 0)) return;
+  const item = grip.closest(".sortable"), box = item?.parentElement;
+  if (!box?.dataset.sort) return;
+  e.preventDefault();
+  grip.setPointerCapture(e.pointerId);
+  const before = [...box.children].map((c) => c.dataset.sid).join();
+  const sc0 = window.scrollY;
+  let startY = e.clientY, y = e.clientY, raf = 0;
+  state.dragging = true;
+  item.classList.add("lift");
+  box.classList.add("sorting");
+  navigator.vibrate?.(8);
+  const tick = () => {
+    if (y < 110) window.scrollBy(0, -14);
+    else if (y > innerHeight - 130) window.scrollBy(0, 14);
+    const dy = y - startY + (window.scrollY - sc0);
+    item.style.transform = `translateY(${dy}px)`;
+    const vis = item.getBoundingClientRect(), mid = vis.top + vis.height / 2;
+    const sibs = [...box.children].filter((c) => c !== item && c.dataset.sid);
+    let target = null, after = false;
+    for (const sb of sibs) {
+      const r = sb.getBoundingClientRect(), m = r.top + r.height / 2;
+      const below = !!(item.compareDocumentPosition(sb) & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (below && mid > m) { target = sb; after = true; }
+      else if (!below && mid < m) { target = sb; after = false; break; }
+    }
+    if (target) {
+      item.style.transform = "none";
+      after ? target.after(item) : target.before(item);
+      const nat1 = item.getBoundingClientRect().top;
+      startY = y - (vis.top - nat1) + (window.scrollY - sc0);
+      item.style.transform = `translateY(${vis.top - nat1}px)`;
+      navigator.vibrate?.(5);
+    }
+    raf = requestAnimationFrame(tick);
+  };
+  const move = (ev) => { y = ev.clientY; };
+  const end = () => {
+    cancelAnimationFrame(raf);
+    grip.removeEventListener("pointermove", move);
+    grip.removeEventListener("pointerup", end);
+    grip.removeEventListener("pointercancel", end);
+    item.style.transform = "";
+    item.classList.remove("lift");
+    box.classList.remove("sorting");
+    state.dragging = false;
+    commitOrder(box, before).finally(() => { if (state.pendingRender) { state.pendingRender = false; render(); } });
+  };
+  grip.addEventListener("pointermove", move);
+  grip.addEventListener("pointerup", end);
+  grip.addEventListener("pointercancel", end);
+  raf = requestAnimationFrame(tick);
+});
+// 鍵盤:在拖曳把手上按上下鍵移動
+document.addEventListener("keydown", async (e) => {
+  const grip = e.target.closest?.("[data-grip]");
+  if (!grip || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+  e.preventDefault();
+  const item = grip.closest(".sortable"), box = item.parentElement, sid = item.dataset.sid;
+  const before = [...box.children].map((c) => c.dataset.sid).join();
+  const nb = e.key === "ArrowUp" ? item.previousElementSibling : item.nextElementSibling;
+  if (!nb?.dataset.sid) return;
+  e.key === "ArrowUp" ? nb.before(item) : nb.after(item);
+  grip.focus();
+  await commitOrder(box, before);
+  document.querySelector(`[data-sid="${sid}"] [data-grip]`)?.focus();
+});
+
 // 長按 / 向左滑 刪除
 let gest = null, suppress = false;
 const COLS_LABEL = { places: "地點", expenses: "支出", lodgings: "住宿" };
@@ -781,6 +942,7 @@ document.addEventListener("click", (e) => { if (suppress) { suppress = false; e.
 
 document.addEventListener("change", (e) => {
   const el = e.target;
+  if (el.dataset.a === "settlePair") { actions.settlePair(el); return; }
   if (el.dataset.a === "mine") { state.mine = el.checked; render(); return; }
   if (el.closest?.("#pickList")) {
     el.checked ? pk.sel.add(el.value) : pk.sel.delete(el.value);

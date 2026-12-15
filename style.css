@@ -250,3 +250,39 @@ label.f{margin:20px 2px 8px}
 .empty-t .meta{color:var(--sub)}
 .tk-route{align-items:flex-start}.tk-line{margin-top:48px}
 .tk-air{font-size:15px;font-weight:500;color:var(--ink);line-height:1.45;margin-top:2px}
+
+/* ---- 拖曳排序 ---- */
+.slist{display:block}
+.grip{flex:none;width:34px;height:34px;margin:-6px 0 -6px -8px;padding:0;border:0;background:none;display:grid;place-items:center;cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none;border-radius:10px;color:var(--sub)}
+.grip i{width:14px;height:18px;background:radial-gradient(circle,currentColor 1.5px,transparent 1.8px) 0 0/7px 6px;opacity:.7}
+.grip:active,.grip:focus-visible{background:rgba(0,0,0,.06);outline:none}
+.sortable{position:relative}
+.sorting .sortable{transition:none}
+.sortable.lift{z-index:20;box-shadow:0 14px 34px rgba(0,0,0,.22);transform-origin:center;scale:1.02;opacity:.97;cursor:grabbing}
+.sortable.lift .fbody{display:none}
+.slist[data-sort=folder] .fin.lift{background:var(--solid);border-radius:14px;padding-left:10px;padding-right:10px}
+body:has(.sortable.lift){-webkit-user-select:none;user-select:none}
+
+/* ---- 結算:逐人勾選 ---- */
+.srow{display:flex;align-items:center;gap:12px;padding:13px 0;border-bottom:1px solid var(--line);cursor:pointer}
+.srow:last-child{border:0}
+.srow .who{flex:1;min-width:0;font-size:15px}
+.srow b{font-weight:500;font-variant-numeric:tabular-nums;text-align:right}
+.srow.done .who,.srow.done b{opacity:.5;text-decoration:line-through}
+.sck{appearance:none;-webkit-appearance:none;width:24px;height:24px;padding:0;margin:0;border-radius:8px;background:var(--solid);box-shadow:inset 0 0 0 1.5px var(--sub);display:grid;place-items:center;cursor:pointer;flex:none}
+.sck:checked{background:var(--brand);box-shadow:none}
+.sck:checked::after{content:"";width:11px;height:6px;border-left:2px solid var(--brand-ink);border-bottom:2px solid var(--brand-ink);transform:translateY(-1px) rotate(-45deg)}
+.sdone-h{margin:14px 0 0;padding-top:12px;border-top:1px solid var(--line)}
+.paywho{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.paywho .meta{margin:0 0 8px;display:block}
+.pchips{display:flex;flex-wrap:wrap;gap:8px}
+.pchip{font:inherit;font-size:13px;min-height:36px;padding:0 14px;border-radius:99px;border:0;background:var(--solid);color:var(--ink);box-shadow:inset 0 0 0 1.5px rgba(0,0,0,.14);cursor:pointer}
+.pchip.on{background:var(--brand);color:var(--brand-ink);box-shadow:none}
+.pchip.on::before{content:"✓ "}
+.sgrp{padding-top:12px}
+.sgrp:first-of-type{padding-top:6px}
+.sname{font-size:13px;font-weight:600;color:var(--ink);margin-bottom:2px}
+.sgrp .srow{padding:11px 0}
+.sgrp .srow:last-child{border-bottom:1px solid var(--line)}
+.sgrp:last-child .srow:last-child{border:0}
+.row.between>.row .btn{white-space:nowrap}
