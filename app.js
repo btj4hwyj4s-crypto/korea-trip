@@ -1,4 +1,4 @@
-import { createStore, isCloud, DEFAULT_SETTINGS } from "./store.js?v=44";
+import { createStore, isCloud, DEFAULT_SETTINGS } from "./store.js?v=45";
 
 const TYPES = {
   spot: { label: "景點", icon: "" },
@@ -321,7 +321,7 @@ function viewMoney() {
   const ex = all.filter((e) => (!state.exDate || e.date === state.exDate) && (state.exStatus === "all" || (state.exStatus === "open") === !isDone(e)));
   const sub = ex.reduce((s, e) => s + twdOf(e), 0);
   const chip = (cls, a, v, l) => `<button class="chip ${cls}" data-a="${a}" data-v="${v}">${l}</button>`;
-  return `<div class="blob o wide"><span class="lbl">未結清</span><span class="num">${twdFmt(openSum)}</span><span class="sub">約 ${krwFmt(openSum / r)} · 匯率 1 韓元 = NT$${r}${doneSum >= 1 ? ` · 已結清 ${twdFmt(doneSum)}` : ""}</span></div>
+  return `<div class="blob o wide"><span class="lbl">未結清</span><span class="num">${twdFmt(openSum)}</span><span class="sub">約 ${krwFmt(openSum / r)} · 匯率 1 韓元 = NT$${r}</span></div>
     <h2>誰該付給誰</h2>
     <div class="card">
       ${open.length ? `<div class="meta" style="margin:0 0 4px">對方付完之後,勾選那一行就會標記完成</div>${settleGroups(open, false)}` : `<div class="meta">${all.length ? "目前沒有未結清的款項" : "還沒有支出"}</div>`}
