@@ -1,4 +1,4 @@
-import { createStore, isCloud, DEFAULT_SETTINGS } from "./store.js?v=45";
+import { createStore, isCloud, DEFAULT_SETTINGS } from "./store.js?v=46";
 
 const TYPES = {
   spot: { label: "景點", icon: "" },
@@ -42,8 +42,12 @@ const naverUrl = (p) => (p.url && /^https?:\/\//.test(p.url) ? p.url : `https://
 const members = () => state.data.settings.members;
 const nameOf = (i) => members()[i] ?? "?";
 const votesOf = (p) => (p.votes || []).length;
-const twdOf = (e) => (e.currency === "TWD" ? e.amount : e.krw * state.data.settings.rate);
-const toKrw = (amount, cur) => (cur === "KRW" ? amount : amount / state.data.settings.rate);
+// 記帳一律用當初記錄的幣別,韓元和新台幣分開算,不換匯
+const curOf = (e) => (e.currency === "TWD" ? "TWD" : "KRW");
+const CURS = ["KRW", "TWD"];
+const money = (cur, n) => (cur === "TWD" ? twdFmt(n) : krwFmt(n));
+// 依幣別分開加總,回傳例如「₩12,000 · NT$300」
+const sumText = (list) => CURS.map((c) => [c, list.filter((x) => x.cur === c).reduce((s, x) => s + x.amt, 0)]).filter(([, v]) => v >= 1).map(([c, v]) => money(c, v)).join(" · ");
 
 function dayLabel(i) {
   const s = state.data.settings.startDate;
@@ -55,7 +59,7 @@ function dayLabel(i) {
 
 // 每筆支出:除了付款人以外的分攤者,各自欠付款人一份。paid 記錄「已經還給付款人」的人。
 const partsOf = (e) => (e.participants?.length ? e.participants : members().map((_, i) => i));
-const debtsOf = (e) => partsOf(e).filter((p) => p !== e.payer).map((m) => ({ m, amt: twdOf(e) / partsOf(e).length }));
+const debtsOf = (e) => partsOf(e).filter((p) => p !== e.payer).map((m) => ({ m, amt: e.amount / partsOf(e).length }));
 const paidOf = (e) => (e.settled ? new Set(debtsOf(e).map((d) => d.m)) : new Set(e.paid || []));
 const isDone = (e) => { const p = paidOf(e); return debtsOf(e).every((d) => p.has(d.m)); };
 
@@ -66,17 +70,19 @@ function settlement() {
     const paid = paidOf(e);
     for (const d of debtsOf(e)) {
       const a = d.m, b = e.payer, lo = Math.min(a, b), hi = Math.max(a, b), sg = a === lo ? 1 : -1;
-      const r = (pairs[lo + "-" + hi] ||= { lo, hi, open: 0, done: 0, openN: 0, doneN: 0 });
+      const cur = curOf(e);
+      const r = (pairs[cur + lo + "-" + hi] ||= { cur, lo, hi, open: 0, done: 0, openN: 0, doneN: 0 });
       if (paid.has(a)) { r.done += sg * d.amt; r.doneN++; } else { r.open += sg * d.amt; r.openN++; }
     }
   }
   const open = [], done = [];
   for (const r of Object.values(pairs)) {
-    if (r.openN) open.push({ from: r.open >= 0 ? r.lo : r.hi, to: r.open >= 0 ? r.hi : r.lo, amt: Math.abs(r.open), lo: r.lo, hi: r.hi });
-    else if (Math.abs(r.done) >= 1) done.push({ from: r.done >= 0 ? r.lo : r.hi, to: r.done >= 0 ? r.hi : r.lo, amt: Math.abs(r.done), lo: r.lo, hi: r.hi });
+    if (r.openN) open.push({ from: r.open >= 0 ? r.lo : r.hi, to: r.open >= 0 ? r.hi : r.lo, amt: Math.abs(r.open), lo: r.lo, hi: r.hi, cur: r.cur });
+    else if (Math.abs(r.done) >= 1) done.push({ from: r.done >= 0 ? r.lo : r.hi, to: r.done >= 0 ? r.hi : r.lo, amt: Math.abs(r.done), lo: r.lo, hi: r.hi, cur: r.cur });
   }
-  open.sort((x, y) => y.amt - x.amt);
-  done.sort((x, y) => y.amt - x.amt);
+  const order = (x, y) => CURS.indexOf(x.cur) - CURS.indexOf(y.cur) || y.amt - x.amt;
+  open.sort(order);
+  done.sort(order);
   return { open, done };
 }
 
@@ -273,13 +279,9 @@ function folderForm(f = {}) {
 
 const shortDate = (d) => (d ? d.slice(5).replace("-", "/") : "");
 function expenseCard(e) {
-  const r = state.data.settings.rate;
   const n = partsOf(e).length;
   const who = n === members().length ? "全員分攤" : `${n} 人分攤`;
-  const isTwd = e.currency === "TWD";
-  const main = isTwd ? twdFmt(e.amount) : krwFmt(e.amount);
-  const alt = isTwd ? `≈ ${krwFmt(e.krw)}` : `≈ ${twdFmt(e.krw * r)}`;
-  const per = isTwd ? twdFmt(e.amount / n) : krwFmt(e.amount / n);
+  const cur = curOf(e);
   const ds = debtsOf(e), paid = paidOf(e), got = ds.filter((d) => paid.has(d.m)).length;
   const done = isDone(e);
   const status = !ds.length ? "" : done ? "已結清" : got ? `已結 ${got}/${ds.length} 人` : "";
@@ -287,41 +289,40 @@ function expenseCard(e) {
     <div class="row"><span class="tag">${esc(e.category || "其他")}</span><span class="meta" style="margin:0">${shortDate(e.date)}</span>${status ? `<span class="meta" style="margin:0 0 0 auto">${status}</span>` : ""}</div>
     <div class="exmain">
       <h3>${esc(e.title)}</h3>
-      <div class="amt"><b>${main}</b><span class="meta">${alt}</span></div>
+      <div class="amt"><b>${money(cur, e.amount)}</b></div>
     </div>
     <div class="exdetail">
-      <span>${esc(nameOf(e.payer))} 付</span><span>${who}・每人 ${per}</span>
+      <span>${esc(nameOf(e.payer))} 付</span><span>${who}・每人 ${money(cur, e.amount / n)}</span>
     </div>
     ${ds.length ? `<div class="paywho"><span class="meta">還給 ${esc(nameOf(e.payer))}(點名字標記)</span><div class="pchips">${ds.map((d) => `<button class="pchip ${paid.has(d.m) ? "on" : ""}" data-a="paidOne" data-id="${e.id}" data-who="${d.m}" aria-pressed="${paid.has(d.m)}">${esc(nameOf(d.m))}</button>`).join("")}</div></div>` : ""}
     <div class="foot">${ds.length ? `<button class="btn sm" data-a="toggleSettled" data-id="${e.id}">${done ? "全部取消" : "全部結清"}</button>` : ""}<button class="btn sm push" data-a="editExpense" data-id="${e.id}">編輯</button></div></div></div>`;
 }
 
 function settleRow(t, checked) {
-  const r = state.data.settings.rate;
-  return `<label class="srow ${checked ? "done" : ""}"><input type="checkbox" class="sck" data-a="settlePair" data-lo="${t.lo}" data-hi="${t.hi}" ${checked ? "checked" : ""}>
+  return `<label class="srow ${checked ? "done" : ""}"><input type="checkbox" class="sck" data-a="settlePair" data-lo="${t.lo}" data-hi="${t.hi}" data-cur="${t.cur}" ${checked ? "checked" : ""}>
     <span class="who">付給 ${esc(nameOf(t.to))}</span>
-    <b>${t.amt < 1 ? "互相抵銷" : `${twdFmt(t.amt)} <span class="meta">(${krwFmt(t.amt / r)})</span>`}</b></label>`;
+    <b>${t.amt < 1 ? `互相抵銷 <span class="meta">(${t.cur === "TWD" ? "新台幣" : "韓元"})</span>` : money(t.cur, t.amt)}</b></label>`;
 }
 // 依「付款的人」分組,每組一個小標題,方便掃描自己要付給誰
 function settleGroups(list, checked) {
   const g = new Map();
   list.forEach((t) => g.set(t.from, [...(g.get(t.from) || []), t]));
-  return [...g].sort((x, y) => y[1].reduce((s, t) => s + t.amt, 0) - x[1].reduce((s, t) => s + t.amt, 0))
+  return [...g].sort((x, y) => x[0] - y[0])
     .map(([from, ts]) => `<div class="sgrp"><div class="sname">${esc(nameOf(from))}${from === state.me ? '<span class="meta"> · 我</span>' : ""}</div>${ts.map((t) => settleRow(t, checked)).join("")}</div>`).join("");
 }
 
 function viewMoney() {
   const all = [...state.data.expenses].sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.createdAt - a.createdAt);
-  let openSum = 0, doneSum = 0;
-  for (const e of all) { const p = paidOf(e); debtsOf(e).forEach((d) => (p.has(d.m) ? (doneSum += d.amt) : (openSum += d.amt))); }
+  const owed = [];
+  for (const e of all) { const p = paidOf(e); debtsOf(e).forEach((d) => !p.has(d.m) && owed.push({ cur: curOf(e), amt: d.amt })); }
+  const openNums = (sumText(owed) || money("KRW", 0)).split(" · ");
   const { open, done } = settlement();
-  const r = state.data.settings.rate;
   const dates = [...new Set(all.map((e) => e.date).filter(Boolean))];
   if (state.exDate && !dates.includes(state.exDate)) state.exDate = "";
   const ex = all.filter((e) => (!state.exDate || e.date === state.exDate) && (state.exStatus === "all" || (state.exStatus === "open") === !isDone(e)));
-  const sub = ex.reduce((s, e) => s + twdOf(e), 0);
+  const sub = sumText(ex.map((e) => ({ cur: curOf(e), amt: e.amount })));
   const chip = (cls, a, v, l) => `<button class="chip ${cls}" data-a="${a}" data-v="${v}">${l}</button>`;
-  return `<div class="blob o wide"><span class="lbl">未結清</span><span class="num">${twdFmt(openSum)}</span><span class="sub">約 ${krwFmt(openSum / r)} · 匯率 1 韓元 = NT$${r}</span></div>
+  return `<div class="blob o wide"><span class="lbl">未結清</span>${openNums.map((v) => `<span class="num">${v}</span>`).join("")}<span class="sub">韓元與新台幣分開計算</span></div>
     <h2>誰該付給誰</h2>
     <div class="card">
       ${open.length ? `<div class="meta" style="margin:0 0 4px">對方付完之後,勾選那一行就會標記完成</div>${settleGroups(open, false)}` : `<div class="meta">${all.length ? "目前沒有未結清的款項" : "還沒有支出"}</div>`}
@@ -330,7 +331,7 @@ function viewMoney() {
     <h2>明細</h2>
     ${all.length ? `<div class="chips">${chip(!state.exDate ? "on" : "", "exDate", "", "全部日期")}${dates.map((d) => chip(state.exDate === d ? "on" : "", "exDate", d, shortDate(d))).join("")}</div>
     <div class="chips sub">${[["all", "全部"], ["open", "未結清"], ["done", "已結清"]].map(([k, l]) => chip(state.exStatus === k ? "on" : "", "exStatus", k, l)).join("")}</div>
-    <div class="meta" style="margin:0 2px 10px">${ex.length} 筆 · ${twdFmt(sub)}</div>` : ""}
+    <div class="meta" style="margin:0 2px 10px">${ex.length} 筆${sub ? " · " + sub : ""}</div>` : ""}
     ${ex.length ? ex.map(expenseCard).join("") : all.length ? `<div class="empty"><p class="meta">這個條件下沒有支出</p></div>` : `<div class="empty"><p><b>還沒有支出</b></p><p class="meta">記下每一筆花費,最後自動算出誰該付給誰。</p><button class="btn pri" data-a="addExpense">記第一筆</button></div>`}`;
 }
 
@@ -471,8 +472,7 @@ function viewSettings() {
       <label class="f">旅程名稱(顯示在最上方)</label><input id="sTitle" value="${esc(s.title || "")}" placeholder="Korea Trip">
       <label class="f">出發日期</label><input type="date" id="sStart" value="${esc(s.startDate)}">
       <label class="f">旅遊天數(行程頁會有幾個分頁)</label><input type="number" id="sDays" min="1" max="30" value="${s.days}">
-      <label class="f">匯率:1 韓元 = ? 新台幣</label><input type="number" id="sRate" step="0.0001" value="${s.rate}">
-      <div class="meta">新增支出時會用當下匯率換算並記下,之後改匯率不影響舊帳。</div></div>
+      </div>
     <h2>成員名字</h2><div class="card">${s.members.map((m, i) => `<label class="f">成員 ${i + 1}</label><input data-m="${i}" value="${esc(m)}">`).join("")}</div>
     <div class="meta" style="margin:10px 2px 0">修改後請按「儲存」</div><div class="actions"><button class="btn pri" data-a="saveSettings">儲存</button></div>
     <h2>邀請朋友</h2><div class="card"><div class="meta">邀請碼:<b>${esc(state.room)}</b></div><div class="note">把連結傳給朋友,開啟後就會進到同一個房間。</div><div class="actions"><button class="btn pri" data-a="copyInvite">複製邀請連結</button></div></div>
@@ -653,9 +653,9 @@ const actions = {
     toast(v ? `${nameOf(m)} 已還給 ${nameOf(e.payer)}` : `已取消 ${nameOf(m)} 的結清`, undo);
   },
   settlePair(el) {
-    const lo = Number(el.dataset.lo), hi = Number(el.dataset.hi), v = el.checked;
+    const lo = Number(el.dataset.lo), hi = Number(el.dataset.hi), v = el.checked, cur = el.dataset.cur;
     const changes = [];
-    for (const e of state.data.expenses) {
+    for (const e of state.data.expenses.filter((x) => curOf(x) === cur)) {
       const p = paidOf(e), who = [];
       for (const d of debtsOf(e)) {
         const other = d.m === lo ? hi : d.m === hi ? lo : -1;
@@ -690,9 +690,7 @@ const actions = {
     const currency = $("#eCur").value;
     const id = el.dataset.id;
     const old = id ? byId("expenses", id) : null;
-    // 編輯時若金額與幣別沒變,沿用當初匯率換算的韓元,避免舊帳被改動
-    const krw = old && old.amount === amount && old.currency === currency ? old.krw : Math.round(toKrw(amount, currency));
-    const obj = { ...(id ? {} : { by: state.me }), title, amount, currency, krw, date: $("#eDate").value, category: $("#eCat").value, payer: Number($("#ePayer").value), participants };
+    const obj = { ...(id ? {} : { by: state.me }), title, amount, currency, date: $("#eDate").value, category: $("#eCat").value, payer: Number($("#ePayer").value), participants };
     if (old) {
       const keep = new Set([...paidOf(old)].filter((m) => participants.includes(m) && m !== obj.payer));
       obj.paid = [...keep];
@@ -706,7 +704,7 @@ const actions = {
     const ms = [...document.querySelectorAll("[data-m]")].map((i, k) => i.value.trim() || `成員${k + 1}`);
     await store.setSettings({
       title: $("#sTitle").value.trim() || "Korea Trip", startDate: $("#sStart").value, days: Math.max(1, Math.min(30, Number($("#sDays").value) || 5)),
-      rate: Number($("#sRate").value) > 0 ? Number($("#sRate").value) : DEFAULT_SETTINGS.rate, members: ms,
+      members: ms,
     });
     toast("已儲存");
   },

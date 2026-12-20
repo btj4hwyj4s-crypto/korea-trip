@@ -286,3 +286,4 @@ body:has(.sortable.lift){-webkit-user-select:none;user-select:none}
 .sgrp .srow:last-child{border-bottom:1px solid var(--line)}
 .sgrp:last-child .srow:last-child{border:0}
 .row.between>.row .btn{white-space:nowrap}
+.blob .num+.num{margin-top:2px}
